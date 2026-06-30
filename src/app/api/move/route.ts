@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { LLM_CONFIG } from '@/lib/config/llm';
 import { runMovePipeline, type ChatMessage } from '@/lib/pipeline/movePipeline';
+import { logLLMUsage } from '@/lib/llm/usage';
 
 export const runtime = 'edge';
 
@@ -20,8 +21,8 @@ export async function POST(req: NextRequest) {
       { fen, candidates, persona, messages, sessionGoal, openingContext, history },
       {
         apiKey: API_KEY,
-        fetchLLM: (_systemPrompt: string, llmMessages: ChatMessage[]) =>
-          fetch(LLM_CONFIG.endpoint, {
+        fetchLLM: async (_systemPrompt: string, llmMessages: ChatMessage[]) => {
+          const res = await fetch(LLM_CONFIG.endpoint, {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${API_KEY}`,
@@ -32,7 +33,25 @@ export async function POST(req: NextRequest) {
               messages: llmMessages,
               response_format: { type: 'json_object' },
             }),
-          }),
+          });
+          // Persist token usage (fire-and-forget; non-fatal if it fails).
+          // Clone so the pipeline can still await .json() downstream.
+          try {
+            const clone = res.clone();
+            const data = await clone.json();
+            if (data?.usage) {
+              logLLMUsage({
+                route: '/api/move',
+                model: LLM_CONFIG.model,
+                usage: data.usage,
+                gameId: typeof body.gameId === 'string' ? body.gameId : null,
+              });
+            }
+          } catch {
+            // ignore — telemetry must not break the move pipeline
+          }
+          return res;
+        },
       },
     );
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { LLM_CONFIG } from '@/lib/config/llm';
 import { createClient } from '@supabase/supabase-js';
 import { detectMentionedOpening, findPopularLine, type LinePosition } from '@/lib/consultation/openingLineFinder';
+import { logLLMUsage } from '@/lib/llm/usage';
 
 export async function POST(req: NextRequest) {
   try {
@@ -105,7 +106,15 @@ Keep it conversational and a bit edgy.`;
            return NextResponse.json({ error: `LLM API failed with status ${llmResponse.status}: ${errorText}` }, { status: 500 });
          }
 
-          const llmData = await llmResponse.json();
+const llmData = await llmResponse.json();
+          if (llmData?.usage) {
+            logLLMUsage({
+              route: '/api/chat',
+              model: LLM_CONFIG.model,
+              usage: llmData.usage,
+              gameId: null,
+            });
+          }
           const aiContent = llmData.choices[0].message.content;
  
           let suggestedFen = null;
@@ -208,9 +217,18 @@ Always keep your responses concise and conversational.`;
       }
 
       const llmData = await llmResponse.json();
-      
+
       if (!llmData.choices || llmData.choices.length === 0) {
         throw new Error('Invalid LLM response');
+      }
+
+      if (llmData?.usage) {
+        logLLMUsage({
+          route: '/api/chat',
+          model: LLM_CONFIG.model,
+          usage: llmData.usage,
+          gameId,
+        });
       }
 
       const aiContent = llmData.choices[0].message.content;

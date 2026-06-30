@@ -55,3 +55,9 @@ src/lib/utils/
 - **Goal Alignment**: If a user sets a goal (e.g., "Caro-Kann"), the system filters the opening book, identifies the move `c6`, finds `c6` in the Stockfish candidates, and forces the LLM to select that index.
 - **Consultation Phase**: Before a game starts, the user chats with the coach to set a goal. The coach can suggest a FEN (`SET_FEN:`) or transition to play (`TRANSITION_TO_GAME`).
 - **Game Persistence**: Moves, chat, and FEN are persisted to Supabase. On reload, the game is restored by loading `game.current_fen` directly (not replaying SANs — consultation-FEN games can't be replayed from the standard starting position).
+
+## LLM Token Tracking
+- Every LLM call in `/api/move` and `/api/chat` (consultation + game-chat paths) parses the OpenAI-compatible `usage` object from the response and inserts a row into `public.llm_usage` via the service role (RLS bypass, fire-and-forget).
+- `llm_usage` columns: `route` (`/api/move` | `/api/chat`), `model`, `prompt_tokens`, `completion_tokens`, `total_tokens`, optional `game_id` / `user_id`, `created_at`.
+- `src/lib/llm/usage.ts#logLLMUsage` no-ops when `SUPABASE_SERVICE_ROLE_KEY` is unset, so unit tests pass without wiring.
+- **Stats script**: `npm run usage:stats [-- --since=24h|7d|all]` queries PostgREST with the service key and prints per-route / per-game / per-turn (AI-move) averages, top-5 games, and per-model breakdown when more than one model has been used. Used to spot which prompts to trim to keep Cerebras token spend in check.
