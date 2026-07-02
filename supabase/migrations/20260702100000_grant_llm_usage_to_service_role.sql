@@ -1,0 +1,14 @@
+-- Fix: grant DML on llm_usage to service_role.
+--
+-- The original migration (20260630130000) created llm_usage and enabled RLS
+-- with the comment "service role bypasses RLS". That's true, but bypassing RLS
+-- is not enough — the service_role still needs explicit GRANTs to INSERT/SELECT
+-- /UPDATE/DELETE on the table. In the local Supabase stack (and any project
+-- where the default privileges on public-schema tables are not GRANTed to
+-- service_role), inserts from /api/move and /api/chat fail with
+--   "permission denied for table llm_usage"
+-- because service_role only inherits TRIGGER / REFERENCES / TRUNCATE.
+--
+-- Anon/authenticated keep SELECT only (server-side telemetry; clients never
+-- INSERT). Service role gets full DML so logLLMUsage() can persist rows.
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.llm_usage TO service_role;
