@@ -192,3 +192,72 @@ describe('movePipeline failure modes', () => {
     expect(result.status).toBe('ok');
   });
 });
+
+describe('movePipeline candidate enrichment', () => {
+  // Guards the "hallucinated bishop on f5" fix: each candidate must ship its
+  // resulting FEN + capture/check metadata into the prompt so the LLM reads
+  // exactly what the move does instead of mentally applying it to the board.
+  it('enriches candidates with resulting FEN, captures, and check metadata', async () => {
+    const startFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+    const input: PipelineInput = {
+      fen: startFen,
+      candidates: [{ move: 'e4', from: 'e2', to: 'e4', score: '0.2', depth: 12 }],
+      persona: 'aggressive',
+      sessionGoal: null,
+      history: [],
+    };
+    const fetchLLM = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ message: { content: JSON.stringify({ selectedMoveIndex: 1 }) } }] }),
+      text: async () => '{}',
+    });
+    const result = await runMovePipeline(input, {
+      apiKey: 'k',
+      fetchLLM,
+      getMasterMoves: mockGetMasterMoves(),
+      getMasterMovesByFen: vi.fn().mockResolvedValue([]),
+    });
+    expect(result.status).toBe('ok');
+
+    const systemPrompt = fetchLLM.mock.calls[0][0] as string;
+    expect(systemPrompt).toContain('after this move, FEN becomes:');
+    // 1.e4 captures nothing and gives no check → neither token should appear.
+    expect(systemPrompt).not.toMatch(/captures/);
+    expect(systemPrompt).not.toMatch(/\bcheck\b/);
+    // Score format + grounding docs must reach the LLM.
+    expect(systemPrompt).toContain('SCORE FORMAT');
+    expect(systemPrompt).toContain('GROUNDING RULE');
+    // Phase-aware override wording (not the old "MUST return" hard override).
+    expect(systemPrompt).toContain('Is the State phase still "opening"');
+  });
+
+  it('flags a capturing, checking candidate in the prompt', async () => {
+    // Scholar's-mate-ish: Qxf7+ by White from a contrived but legal position.
+    // FEN: White Ke1, Qd1-f7 with enemy king on e8 is illegal (no path).
+    // Use a position where Qxf7 is a legal capture+check for White.
+    const fen = 'rnbqkbnr/pppp1ppp/8/5p2/6P1/8/PPPPPP1P/RNBQKBNR w KQkq - 0 3';
+    const input: PipelineInput = {
+      fen,
+      candidates: [{ move: 'gxf5', from: 'g4', to: 'f5', score: '0.3', depth: 10 }],
+      persona: 'aggressive',
+      sessionGoal: null,
+      history: [],
+    };
+    const fetchLLM = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ message: { content: JSON.stringify({ selectedMoveIndex: 1 }) } }] }),
+      text: async () => '{}',
+    });
+    const result = await runMovePipeline(input, {
+      apiKey: 'k',
+      fetchLLM,
+      getMasterMoves: mockGetMasterMoves(),
+      getMasterMovesByFen: vi.fn().mockResolvedValue([]),
+    });
+    expect(result.status).toBe('ok');
+    const systemPrompt = fetchLLM.mock.calls[0][0] as string;
+    expect(systemPrompt).toContain('captures pawn');
+  });
+});

@@ -14,10 +14,14 @@ The move selection process follows a strict hierarchy to ensure educational goal
 - **LLM**: Any OpenAI-compatible chat completions endpoint (configured via `LLM_ENDPOINT` / `LLM_MODEL` env vars — both required, no default). Receives the context and selects the move index based on the session objective. The `/api/move` route enforces index bounds and returns 422 on out-of-range or missing indices (no silent fallback).
 
 ### 2. Prompting Strategy
-To prevent LLM hallucinations regarding move indices, the system uses:
-- **Strict Execution Logic**: A step-by-step instructional chain in the system prompt.
-- **Reference Mapping**: Explicitly mapping opening names to moves and then moves to candidate indices.
-- **Externalized Prompts**: Prompts are stored in `src/lib/prompts/index.ts` for manual tweaking without code changes.
+To prevent LLM hallucinations (invented pieces, "knight sac" misreads, fabricated squares) the system gives the LLM a structured, grounded view of the position rather than a raw FEN string:
+- **Board + semantic state everywhere**: both `/api/move` (move pipeline) and `/api/chat` (in-game coach commentary) render `generateAsciiBoard(fen)` + `generateSemanticState(fen)` into the system prompt. The in-game chat branch previously sent only `Current FEN: <raw string>` — that was the documented source of the "bishop on f5" hallucination in coach commentary.
+- **Candidate enrichment**: `movePipeline.ts#enrichCandidates` applies each candidate to a throwaway `Chess(fen)` and records the resulting FEN, captured piece (full name via `PIECE_NAMES`), and check/mate flags. The prompt renders `Nf5 (Score: …) — captures knight, check` plus the resulting FEN, so the LLM reads exactly what each move does instead of mentally applying it to the ASCII board.
+- **GROUNDING RULE**: prompts instruct the LLM that any piece it references must be visible on the ASCII board (or the candidate's resulting FEN); if a piece isn't on a square it is not there.
+- **Phase-aware opening override**: the opening-name override ("if goal is Caro-Kann, pick c6") only fires while `State phase is still "opening"`; past opening the LLM picks the strongest candidate so transposed-out-of-book positions don't produce forced theory moves that read as sacrifices.
+- **Score format documented**: scores are centipawns from White's perspective (mate if contains 'M'), "0.0 (fallback)" means no engine eval, and sign convention on Black's turn is spelled out.
+- **Strict index bounds**: the `/api/move` route returns 422 on out-of-range or missing `selectedMoveIndex` (no silent fallback).
+- **Externalized prompts**: prompts live in `src/lib/prompts/index.ts` for manual tweaking without code changes.
 
 ### 3. Board Representation
 - **ASCII Board** (`generateAsciiBoard`): Converts FEN strings into an ASCII grid for LLM spatial awareness.

@@ -1,3 +1,4 @@
+import { Chess } from 'chess.js';
 import { SYSTEM_PROMPTS } from '@/lib/prompts/index';
 import { generateAsciiBoard, generateSemanticState } from '@/lib/utils/board';
 import { getMasterOpeningMoves, getMasterOpeningMovesByFen, type LichessMove } from '@/lib/services/lichess';
@@ -8,6 +9,49 @@ export interface CandidateMove {
   to?: string;
   score: string;
   depth: number;
+  // Enriched server-side (see enrichCandidates) so the LLM doesn't have to
+  // mentally apply each move to the ASCII board — that mental simulation is
+  // the documented source of "hallucinated a bishop on f5" reasoning.
+  resultingFen?: string;
+  captures?: string;
+  givesCheck?: boolean;
+  isMate?: boolean;
+}
+
+/**
+ * For each candidate, apply it to a throwaway Chess instance and record the
+ * resulting FEN, captured piece (if any), and whether it gives check / mate.
+ * On any failure (illegal SAN, malformed candidate) the field is left
+ * undefined and the prompt renderer falls back to the bare move string.
+ */
+function enrichCandidates(fen: string, candidates: CandidateMove[]): void {
+  for (const c of candidates) {
+    try {
+      const game = new Chess(fen);
+      let move: ReturnType<typeof game.move> | null = null;
+      if (c.from && c.to) {
+        try {
+          move = game.move({ from: c.from, to: c.to, promotion: 'q' });
+        } catch {
+          move = null;
+        }
+      }
+      if (!move) {
+        try {
+          move = game.move(c.move);
+        } catch {
+          move = null;
+        }
+      }
+      if (!move) continue;
+      c.resultingFen = game.fen();
+      c.captures = move.captured ? move.captured : 'none';
+      c.givesCheck = game.inCheck();
+      c.isMate = game.isCheckmate();
+    } catch {
+      // Malformed FEN or unparseable candidate — skip enrichment.
+    }
+  }
 }
 
 /**
@@ -148,6 +192,12 @@ export async function runMovePipeline(
   if (!processedCandidates || processedCandidates.length === 0) {
     return { status: 'no-candidates', statusCode: 400, error: 'No candidate moves provided', candidateCount: 0 };
   }
+
+  // Enrich every candidate with its resulting position / capture / check
+  // metadata so the LLM can read exactly what each move does instead of
+  // mentally applying it to the ASCII board (which produced hallucinated
+  // pieces in its commentary).
+  enrichCandidates(fen, processedCandidates);
 
   // Build context + prompt. The prompt renders master entries through the
   // same "Opening Theory Reference" section, so opening names from Lichess

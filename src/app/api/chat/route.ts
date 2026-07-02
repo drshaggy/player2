@@ -3,6 +3,7 @@ import { LLM_CONFIG } from '@/lib/config/llm';
 import { createClient } from '@supabase/supabase-js';
 import { detectMentionedOpening, findPopularLine, type LinePosition } from '@/lib/consultation/openingLineFinder';
 import { logLLMUsage } from '@/lib/llm/usage';
+import { generateAsciiBoard, generateSemanticState } from '@/lib/utils/board';
 
 export async function POST(req: NextRequest) {
   try {
@@ -188,9 +189,25 @@ const llmData = await llmResponse.json();
         return NextResponse.json({ error: 'Failed to fetch history', details: historyError.message }, { status: 500 });
       }
 
+      // Give the LLM the same structured board representation the move
+      // pipeline gets: an ASCII board + semantic state derived FROM the FEN
+      // the client sent. Without this the LLM only sees a raw FEN string and
+      // must mentally parse piece placement — a reliable source of
+      // hallucinated pieces ("there's a bishop on f5") when it tries to
+      // reason about the position. The ASCII board removes that ambiguity.
+      const chatBoardMap = fen ? generateAsciiBoard(fen) : '';
+      const chatSemanticState = fen ? generateSemanticState(fen) : '';
+
       const systemPrompt = `You are a world-class chess coach with an ${persona} persona.
 You are chatting with a player during their game. Provide strategic advice, explain the current position, and be encouraging but honest.
-Current FEN: ${fen || 'Not provided'}
+${fen ? `
+Current board (ASCII; uppercase = White, lowercase = Black, '.' = empty):
+${chatBoardMap}
+
+State: ${chatSemanticState}
+FEN: ${fen}
+` : ''}
+Ground every positional claim in the ASCII board above. If you cannot see a piece on a square, it is NOT there — never invent pieces. When describing a move, state the SAN and the from/to squares; do not fabricate pieces or squares.
 Always keep your responses concise and conversational.`;
 
       const llmMessages = [
