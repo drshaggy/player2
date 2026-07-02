@@ -1,6 +1,6 @@
 {
   "name": "out-of-book-midgame",
-  "description": "Middlegame position, no opening book coverage. LLM picks the top candidate; openingContext is empty.",
+  "description": "Middlegame position, no opening theory context. LLM picks the top candidate; openingTheory is empty.",
   "input": {
     "fen": "r2q1rk1/ppp2ppp/2n1bn2/3p4/3P4/2N1BN2/PPP2PPP/R2Q1RK1 w - - 0 15",
     "candidates": [
@@ -9,7 +9,6 @@
     ],
     "persona": "balanced",
     "sessionGoal": null,
-    "openingContext": [],
     "history": []
   },
   "llmPicksIndex": 1,

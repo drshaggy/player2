@@ -1,7 +1,6 @@
 import { SYSTEM_PROMPTS } from '@/lib/prompts/index';
 import { generateAsciiBoard, generateSemanticState } from '@/lib/utils/board';
 import { getMasterOpeningMoves, getMasterOpeningMovesByFen, type LichessMove } from '@/lib/services/lichess';
-import { getOpeningMovesByFen } from '@/lib/openingBook';
 
 export interface CandidateMove {
   move: string;
@@ -11,19 +10,24 @@ export interface CandidateMove {
   depth: number;
 }
 
-export interface OpeningContextMove {
-  move: string;
-  name: string;
-  description: string;
-  style?: string;
-}
-
+/**
+ * Opening theory context entry shown to the LLM so it can recognise goal
+ * openings (e.g. "Caro-Kann Defense") in the candidate list. Sourced
+ * exclusively from the Lichess masters explorer — the hand-authored opening
+ * book has been retired (see OPENING_NAMES in openingLineFinder.ts for the
+ * consultation-only name registry).
+ */
 export interface MasterOpeningContext {
+  /** SAN (matched against the candidate list the LLM picks from). */
   move: string;
   san: string;
   theoryCount: number;
   averageRating: number;
   opening: { eco: string; name: string } | null | undefined;
+  // `name` / `description` mirror OpeningMoveInfo so the prompt's
+  // "Opening Theory Reference" renderer reads them uniformly.
+  name: string;
+  description: string;
 }
 
 export interface ChatMessage {
@@ -37,7 +41,6 @@ export interface PipelineInput {
   persona?: string;
   messages?: ChatMessage[];
   sessionGoal?: string | null;
-  openingContext?: OpeningContextMove[];
   history?: string[] | string;
 }
 
@@ -59,7 +62,6 @@ export interface PipelineDeps {
   // Overridable for tests; defaults to the real Lichess service.
   getMasterMoves?: (play: string) => Promise<LichessMove[]>;
   getMasterMovesByFen?: (fen: string) => Promise<LichessMove[]>;
-  getBookMovesByFen?: (fen: string) => import('@/lib/openingBook').OpeningMove[];
 }
 
 export type PipelineResult =
@@ -73,39 +75,33 @@ export type PipelineResult =
  * exercised end-to-end with mocked boundaries (LLM + Lichess).
  *
  * Steps:
- *   1. Merge Stockfish candidates with Lichess masters moves + opening book.
+ *   1. Merge Stockfish candidates with Lichess masters moves.
  *   2. Build the system prompt (ASCII board, semantic state, candidates, goal).
  *   3. Call the LLM via deps.fetchLLM.
  *   4. Parse + validate the 1-based selectedMoveIndex (no silent fallback).
  *
- * Behavior matches /api/move/route.ts exactly — the route is now a thin
- * NextResponse adapter over this function.
+ * Opening theory is sourced exclusively from the Lichess masters explorer.
+ * The hand-authored opening book has been retired; the only remnant is the
+ * consultation-only name registry in `src/lib/consultation/openingLineFinder.ts`
+ * (used to detect *when* a user mentions an opening by name, not to enumerate
+ * continuations during a game).
  */
 export async function runMovePipeline(
   input: PipelineInput,
   deps: PipelineDeps,
 ): Promise<PipelineResult> {
-  const { fen, candidates, persona = 'aggressive', messages = [], sessionGoal, openingContext, history = '' } = input;
+  const { fen, candidates, persona = 'aggressive', messages = [], sessionGoal, history = '' } = input;
 
   const processedCandidates: CandidateMove[] = [...candidates];
   const masterOpeningContext: MasterOpeningContext[] = [];
-  let effectiveOpeningContext = openingContext;
 
   const uciHistory = Array.isArray(history) ? history.join(',') : history;
   const hasHistory = uciHistory && uciHistory.length > 0;
 
-  // When history is empty (game started from a consultation FEN), the
-  // opening book and Lichess play-parameter lookups return starting-position
-  // context, not the opening's actual continuations. Fall back to FEN-based
-  // lookups so the LLM still gets correct opening context (e.g. Caro-Kann).
-  if (!hasHistory) {
-    const bookMovesByFen = (deps.getBookMovesByFen ?? getOpeningMovesByFen)(fen);
-    if (bookMovesByFen.length > 0) {
-      effectiveOpeningContext = bookMovesByFen;
-    }
-  }
-
-  // 1. Lichess masters integration.
+  // Lichess masters integration — the sole source of opening theory context.
+  // When `history` is non-empty, the play-parameter endpoint is queried; when
+  // it's empty (game started from a consultation FEN), the FEN endpoint is
+  // queried instead so the LLM still gets opening context (e.g. Caro-Kann).
   try {
     if (hasHistory || candidates.length > 0) {
       let masterMoves: LichessMove[] | null = null;
@@ -118,19 +114,26 @@ export async function runMovePipeline(
       }
       if (masterMoves && masterMoves.length > 0) {
         for (const m of masterMoves) {
+          // Surface the Lichess opening name (e.g. "Caro-Kann Defense", eco
+          // B12) to the LLM via the prompt's "Opening Theory Reference"
+          // section. `move` is SAN so the LLM can match it against the
+          // candidate list (also rendered in SAN); `from`/`to` are parsed
+          // from UCI so the client's preferred from/to branch is valid too.
           masterOpeningContext.push({
-            move: m.uci,
+            move: m.san,
             san: m.san,
             theoryCount: m.total,
             averageRating: m.averageRating,
             opening: m.opening,
+            name: m.opening?.name ?? 'Master continuation',
+            description: `${m.total} master games (avg rating ${m.averageRating})`,
           });
-          const exists = processedCandidates.find((c) => c.move === m.uci);
+          const exists = processedCandidates.find((c) => c.move === m.san);
           if (!exists) {
             processedCandidates.push({
-              move: m.uci,
-              from: '',
-              to: '',
+              move: m.san,
+              from: m.uci.slice(0, 2),
+              to: m.uci.slice(2, 4),
               score: `${m.total} games (Masters)`,
               depth: 0,
             });
@@ -142,42 +145,22 @@ export async function runMovePipeline(
     console.error('Lichess integration failed:', e);
   }
 
-  // 2. Merge opening-book moves that might match the goal.
-  if (Array.isArray(effectiveOpeningContext)) {
-    for (const bookMove of effectiveOpeningContext) {
-      const alreadyExists = processedCandidates.find((c) => c.move === bookMove.move);
-      if (!alreadyExists) {
-        processedCandidates.push({
-          move: bookMove.move,
-          from: '',
-          to: '',
-          score: '0.0 (Book)',
-          depth: 0,
-        });
-      }
-    }
-  }
-
   if (!processedCandidates || processedCandidates.length === 0) {
     return { status: 'no-candidates', statusCode: 400, error: 'No candidate moves provided', candidateCount: 0 };
   }
 
-  // 3. Build context + prompt.
+  // Build context + prompt. The prompt renders master entries through the
+  // same "Opening Theory Reference" section, so opening names from Lichess
+  // (e.g. "Caro-Kann Defense") reach the LLM alongside the candidate list.
   const boardMap = generateAsciiBoard(fen);
   const semanticState = generateSemanticState(fen);
-  // Master-opening entries lack name/description (only book entries have them);
-  // the prompt renders `undefined` for those, matching the original route's
-  // behavior. Cast to satisfy the prompt's param type without altering output.
-  const mergedOpeningContext = [...(effectiveOpeningContext || []), ...masterOpeningContext] as unknown as Parameters<
-    typeof SYSTEM_PROMPTS.moveSelection
-  >[5];
   const systemPrompt = SYSTEM_PROMPTS.moveSelection(
     persona,
     boardMap,
     semanticState,
     fen,
     processedCandidates,
-    mergedOpeningContext,
+    masterOpeningContext,
     sessionGoal ?? null,
   );
 
@@ -187,7 +170,7 @@ export async function runMovePipeline(
     { role: 'user', content: 'What move should we make now?' },
   ];
 
-  // 4. Call the LLM.
+  // Call the LLM.
   let llmResponse;
   try {
     llmResponse = await deps.fetchLLM(systemPrompt, llmMessages);

@@ -1,5 +1,4 @@
 import { Chess, type Move } from 'chess.js';
-import { OPENING_BOOK, type OpeningNode } from '@/lib/openingBook';
 import { getMasterOpeningMoves, type LichessMove } from '@/lib/services/lichess';
 
 export type OpeningSpine = {
@@ -20,13 +19,60 @@ export type LinePosition = {
 };
 
 export type PopularLine = {
-  /** The detected opening's name (from the book node). */
+  /** The detected opening's name (from the registry). */
   openingName: string;
   /** White-to-move positions along the most popular master line, shallowest first.
    *  [0] is the start of the opening (spine tip); each later entry is one
    *  Black reply deeper into the line. */
   positions: LinePosition[];
 };
+
+/**
+ * Flat registry of named openings → seed SAN path from the start position.
+ *
+ * This is NOT an opening theory "book" (no continuations, no in-game move
+ * selection). It exists only so the consultation flow can:
+ *   1. detect when the user mentions an opening by free-text name
+ *      ("caro kann", "italian game"), and
+ *   2. seed the Lichess masters explorer with the seed moves needed to reach
+ *      the opening's defining position.
+ *
+ * Once a spine is matched, `findPopularLine` walks Lichess alone — this
+ * registry contributes no further moves. The seed paths are intentionally
+ * short (just enough to reach the opening's defining pawn structure / piece
+ * placement); Lichess provides the continuation line.
+ *
+ * The full opening tree previously lived in `src/lib/openingBook.ts`; that
+ * module is removed and all in-game opening context now comes from Lichess.
+ */
+const OPENING_NAMES: readonly OpeningSpine[] = [
+  { name: "King's Pawn Opening",       sans: ['e4'] },
+  { name: 'Open Game',                  sans: ['e4', 'e5'] },
+  { name: "King's Knight Opening",     sans: ['e4', 'e5', 'Nf3'] },
+  { name: 'Common response',            sans: ['e4', 'e5', 'Nf3', 'Nc6'] },
+  { name: 'Ruy Lopez',                  sans: ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5'] },
+  { name: 'Morphy Defense',             sans: ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6'] },
+  { name: 'Berlin Defense',             sans: ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'Nf6'] },
+  { name: 'Italian Game',               sans: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4'] },
+  { name: 'Giuoco Piano',               sans: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5'] },
+  { name: 'Two Knights Defense',        sans: ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6'] },
+  { name: 'Sicilian Defense',           sans: ['e4', 'c5'] },
+  { name: 'Open Sicilian',              sans: ['e4', 'c5', 'Nf3'] },
+  { name: 'Najdorf/Dragon setup',       sans: ['e4', 'c5', 'Nf3', 'd6'] },
+  { name: 'Classical Sicilian',         sans: ['e4', 'c5', 'Nf3', 'Nc6'] },
+  { name: 'Caro-Kann Defense',          sans: ['e4', 'c6'] },
+  { name: 'Main Line',                  sans: ['e4', 'c6', 'd4'] },
+  { name: 'Caro-Kann Response',         sans: ['e4', 'c6', 'd4', 'd5'] },
+  { name: "Queen's Pawn Opening",      sans: ['d4'] },
+  { name: 'Indian Defenses',            sans: ['d4', 'Nf6'] },
+  { name: 'Main line',                  sans: ['d4', 'Nf6', 'c4'] },
+  { name: 'Nimzo-Indian setup',         sans: ['d4', 'Nf6', 'c4', 'e6'] },
+  { name: "King's Indian Defense",     sans: ['d4', 'Nf6', 'c4', 'g6'] },
+  { name: 'Closed Game',                sans: ['d4', 'd5'] },
+  { name: "Queen's Gambit",             sans: ['d4', 'd5', 'c4'] },
+  { name: "Queen's Gambit Declined",    sans: ['d4', 'd5', 'c4', 'e6'] },
+  { name: 'Slav Defense',               sans: ['d4', 'd5', 'c4', 'c6'] },
+];
 
 // Trailing category words stripped from an opening name to derive its
 // distinctive "head" (e.g. "Caro-Kann Defense" -> "Caro-Kann"). Used so a
@@ -74,24 +120,10 @@ function keysForName(name: string): string[] {
   return [...keys];
 }
 
-function collectNamedNodes(
-  node: OpeningNode,
-  path: string[] = [],
-  acc: OpeningSpine[] = [],
-): OpeningSpine[] {
-  if (node.moveInfo) {
-    acc.push({ name: node.moveInfo.name, sans: [...path] });
-  }
-  for (const [san, child] of Object.entries(node.children)) {
-    collectNamedNodes(child, [...path, san], acc);
-  }
-  return acc;
-}
-
 /**
  * Detects whether the user's consultation message mentions a known opening
- * from the hand-authored opening book, and returns the SAN path ("spine")
- * from the start position to that opening's defining node.
+ * from the name registry, and returns the SAN path ("spine") from the start
+ * position to that opening's defining position.
  *
  * Matching is deliberately fuzzy: the full normalized name is tried first
  * (e.g. "sicilian defense"), then a "head" with category words stripped so
@@ -101,12 +133,11 @@ function collectNamedNodes(
  * is closer to the user's requested "middle game").
  */
 export function detectMentionedOpening(message: string): OpeningSpine | null {
-  const nodes = collectNamedNodes(OPENING_BOOK);
   const msg = normalize(message);
   if (!msg) return null;
 
   let best: { spine: OpeningSpine; matchedKeyLen: number } | null = null;
-  for (const spine of nodes) {
+  for (const spine of OPENING_NAMES) {
     const keys = keysForName(spine.name);
     for (const key of keys) {
       if (msg.includes(key)) {
@@ -173,8 +204,6 @@ export async function findPopularLine(
 
   const positions: LinePosition[] = [];
 
-  // Spine tip. If it's Black to move, drop back plies until White to move.
-  // (Most book spines already end on White to move, but be defensive.)
   // Spine tip. If it's Black to move, drop back plies until White to move.
   // (Most book spines already end on White to move, but be defensive.)
   let trim = 0;

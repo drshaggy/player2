@@ -48,11 +48,6 @@ describe('Move API Route', () => {
       ],
       persona: 'balanced',
       sessionGoal: 'Practice the Caro-Kann Defense',
-      openingContext: [
-        { move: 'e5', name: 'Open Game', description: 'Symmetrical', style: 'theoretical' as const },
-        { move: 'c5', name: 'Sicilian Defense', description: 'Aggressive', style: 'aggressive' as const },
-        { move: 'c6', name: 'Caro-Kann Defense', description: 'Solid', style: 'solid' as const },
-      ],
     };
 
     global.fetch = vi.fn().mockResolvedValue(mockLlmResponse(1, 'Solid move.'));
@@ -79,10 +74,6 @@ describe('Move API Route', () => {
       ],
       persona: 'aggressive',
       sessionGoal: '',
-      openingContext: [
-        { move: 'e5', name: 'Open Game', description: 'Symmetrical', style: 'theoretical' as const },
-        { move: 'c5', name: 'Sicilian Defense', description: 'Aggressive', style: 'aggressive' as const },
-      ],
     };
 
     global.fetch = vi.fn().mockResolvedValue(mockLlmResponse(1, 'Aggressive!'));
@@ -109,7 +100,6 @@ describe('Move API Route', () => {
       ],
       persona: 'aggressive',
       sessionGoal: '',
-      openingContext: [],
     };
 
     // LLM picks index 99 — out of range. Must NOT silently fall back to move 1.
@@ -124,7 +114,7 @@ describe('Move API Route', () => {
 
     const data = await response.json();
     expect(data.error).toMatch(/out-of-range/);
-    expect(data.candidateCount).toBe(3);
+    expect(data.candidateCount).toBe(2);
     expect(data.llmResponse).toContain('99');
   });
 
@@ -136,7 +126,6 @@ describe('Move API Route', () => {
       candidates: [{ move: 'e5', score: '0.3', depth: 10, from: 'e7', to: 'e5' }],
       persona: 'aggressive',
       sessionGoal: '',
-      openingContext: [],
     };
 
     global.fetch = vi.fn().mockResolvedValue({

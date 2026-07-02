@@ -8,7 +8,7 @@ export const runtime = 'edge';
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { fen, candidates, persona = 'aggressive', messages = [], sessionGoal, openingContext, history = '' } = body;
+    const { fen, candidates, persona = 'aggressive', messages = [], sessionGoal, history = '' } = body;
     const API_KEY = process.env.LLM_API_KEY;
 
     if (!API_KEY) {
@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
     console.log('Calling LLM at endpoint:', LLM_CONFIG.endpoint);
 
     const result = await runMovePipeline(
-      { fen, candidates, persona, messages, sessionGoal, openingContext, history },
+      { fen, candidates, persona, messages, sessionGoal, history },
       {
         apiKey: API_KEY,
         fetchLLM: async (_systemPrompt: string, llmMessages: ChatMessage[]) => {

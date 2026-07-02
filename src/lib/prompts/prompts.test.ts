@@ -15,7 +15,7 @@ describe('Prompt Generation', () => {
         { move: 'c5', score: '0.0 (Book)', depth: 0 },
         { move: 'c6', score: '0.0 (Book)', depth: 0 },
       ],
-      openingContext: [
+      openingTheory: [
         { move: 'e5', name: 'Open Game', description: 'Symmetrical' },
         { move: 'c5', name: 'Sicilian Defense', description: 'Aggressive' },
         { move: 'c6', name: 'Caro-Kann Defense', description: 'Solid' },
@@ -29,7 +29,7 @@ describe('Prompt Generation', () => {
       mockData.semanticState,
       mockData.fen,
       mockData.processedCandidates,
-      mockData.openingContext,
+      mockData.openingTheory,
       mockData.sessionGoal
     );
 
@@ -38,5 +38,6 @@ describe('Prompt Generation', () => {
     expect(prompt.length).toBeGreaterThan(0);
     expect(prompt).toContain('Practice the Caro-Kann Defense');
     expect(prompt).toContain('aggressive');
+    expect(prompt).toContain('Opening Theory Reference');
   });
 });

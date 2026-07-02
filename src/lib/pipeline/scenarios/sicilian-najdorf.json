@@ -9,10 +9,6 @@
     ],
     "persona": "aggressive",
     "sessionGoal": "Practice the Sicilian Defense",
-    "openingContext": [
-      { "move": "e5", "name": "Open Game", "description": "Symmetrical", "style": "theoretical" },
-      { "move": "c5", "name": "Sicilian Defense", "description": "Aggressive", "style": "aggressive" }
-    ],
     "history": ["e2e4"]
   },
   "llmPicksIndex": 2,
