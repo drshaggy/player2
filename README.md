@@ -57,12 +57,10 @@ supabase stop                      # tear down the stack when done
 
 ## Deployment
 
-See `ENGINEERING_PLAN.md §4` for the full three-tier strategy.
-
 | Tier | Vercel target | Supabase | Notes |
 |---|---|---|---|
 | Local | — | `supabase start` | ephemeral, seeded |
-| Preview | per-branch | (deferred — see ENGINEERING_PLAN §4.4) | staging backend TBD |
+| Preview | per-branch | production backend currently | treat as production data/cost |
 | Production | `main` | cloud project (`zdfscobeyhohhvgylhbh`) | never push directly to `main` |
 
 > **Staging is deferred.** For now, develop against local Supabase (`supabase start` + `npm run db:reset`) and smoke-test in `npm run dev`. A staging backend for Vercel Previews will be revisited once a multi-project isolation strategy is decided.
@@ -75,4 +73,5 @@ See `ENGINEERING_PLAN.md §4` for the full three-tier strategy.
 
 - [Next.js Documentation](https://nextjs.org/docs)
 - [Supabase Docs](https://supabase.com/docs)
-- Project architecture: `ARCHITECTURE.md`, `ENGINEERING_PLAN.md`
+- Current project architecture: `ARCHITECTURE.md`
+- Delivery priorities and status: [Player 2 — MVP Launch](https://github.com/users/drshaggy/projects/5)

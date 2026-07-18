@@ -52,7 +52,7 @@ src/lib/utils/
 - **Frontend/Backend**: Next.js (App Router), TypeScript, Tailwind CSS.
 - **Database**: Supabase (PostgreSQL).
 - **Chess Logic**: `chess.js`, `cm-chessboard` (board UI).
-- **Testing**: Vitest (unit/component/scenario, with JSDOM + Testing Library + jest-dom) + Playwright E2E (opt-in, `npm run test:e2e`, against local Supabase). See `ENGINEERING_PLAN.md` Phase 3 for the full harness.
+- **Testing**: Vitest (unit/component/scenario, with JSDOM + Testing Library + jest-dom) + Playwright E2E (opt-in, `npm run test:e2e`, against local Supabase).
 
 ## Key Workflows
 - **Goal Alignment**: If a user sets a goal (e.g., "Caro-Kann"), the Lichess masters explorer returns the opening's main-line moves with the opening's name attached (e.g. `c6 is the move for Caro-Kann Defense (19000 master games)`). The LLM matches the goal name against that theory reference, finds the matching move in the candidate list, and selects the index. The hand-authored opening book that previously provided this lookup is retired (see `OPENING_NAMES` for the consultation-only survivor).
