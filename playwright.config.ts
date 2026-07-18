@@ -5,7 +5,7 @@ import { defineConfig, devices } from '@playwright/test';
  *
  * E2E is OPT-IN and not part of `npm run verify`. Run with `npm run test:e2e`.
  *
- * Prerequisites (see ENGINEERING_PLAN §4.3):
+ * Prerequisites:
  *   1. Local Supabase running: `supabase start`
  *   2. `.env.local` pointing at local Supabase (NEXT_PUBLIC_SUPABASE_URL, etc.)
  *   3. `npm run db:reset` for a clean, seeded DB state.

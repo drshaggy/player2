@@ -7,18 +7,21 @@ Player 2 is an AI-powered chess coaching application designed to guide users thr
 
 ### 1. AI Move Selection Pipeline
 The move selection process follows a strict hierarchy to ensure educational goals take priority over optimal engine play:
-`Session Goal` $\rightarrow$ `Opening Book Mapping` $\rightarrow$ `Lichess Masters Theory` $\rightarrow$ `Stockfish Multi-PV Candidates` $\rightarrow$ `LLM Selection` $\rightarrow$ `Final Move`.
+`Session Goal` $\rightarrow$ `Lichess Masters Theory` $\rightarrow$ `Stockfish Multi-PV Candidates` $\rightarrow$ `LLM Selection` $\rightarrow$ `Final Move`.
 
-- **Opening Book**: A hierarchical tree lookup (`src/lib/openingBook.ts`) that provides a map of opening names to specific SAN moves. It is queried on every turn to ensure goal alignment throughout the opening phase. `getOpeningMoves(history)` traverses the tree; `getOpeningMove(history, persona)` selects one (persona matching is a placeholder — see ENGINEERING_PLAN §7). `getOpeningMovesByFen(fen)` is the FEN-based fallback for consultation games where chess.js history is empty (load doesn't populate move history).
-- **Lichess Masters Database**: `src/lib/services/lichess.ts` — fetches statistically most-played moves by masters for the current position. Injected as high-priority candidates to guide the AI toward theory. `getMasterOpeningMoves(play)` uses the UCI move-history parameter; `getMasterOpeningMovesByFen(fen)` uses the FEN parameter (auth-gated) for consultation games with empty history.
+- **Lichess Masters Database** (`src/lib/services/lichess.ts`): the **sole source of opening theory** in the move pipeline. Fetches statistically most-played moves by masters for the current position, merges them into the candidate list (in SAN, with `from`/`to` parsed from UCI so the client's preferred from/to branch is valid), and surfaces the opening name (e.g. "Caro-Kann Defense") + game counts to the LLM via the prompt's "Opening Theory Reference" section. `getMasterOpeningMoves(play)` uses the non-auth-gated UCI move-history parameter; `getMasterMovesByFen(fen)` uses the auth-gated FEN parameter for consultation-FEN games where chess.js history is empty. The hand-authored opening tree that previously lived in `src/lib/openingBook.ts` is **retired** (see `OPENING_NAMES` in the consultation finder for the surviving name-only registry).
 - **Stockfish**: Generates a list of legal candidate moves with evaluation scores via the `chess-api.com` WebSocket (in `src/hooks/useChessGame.ts` `makeAIMove`).
 - **LLM**: Any OpenAI-compatible chat completions endpoint (configured via `LLM_ENDPOINT` / `LLM_MODEL` env vars — both required, no default). Receives the context and selects the move index based on the session objective. The `/api/move` route enforces index bounds and returns 422 on out-of-range or missing indices (no silent fallback).
 
 ### 2. Prompting Strategy
-To prevent LLM hallucinations regarding move indices, the system uses:
-- **Strict Execution Logic**: A step-by-step instructional chain in the system prompt.
-- **Reference Mapping**: Explicitly mapping opening names to moves and then moves to candidate indices.
-- **Externalized Prompts**: Prompts are stored in `src/lib/prompts/index.ts` for manual tweaking without code changes.
+To prevent LLM hallucinations (invented pieces, "knight sac" misreads, fabricated squares) the system gives the LLM a structured, grounded view of the position rather than a raw FEN string:
+- **Board + semantic state everywhere**: both `/api/move` (move pipeline) and `/api/chat` (in-game coach commentary) render `generateAsciiBoard(fen)` + `generateSemanticState(fen)` into the system prompt. The in-game chat branch previously sent only `Current FEN: <raw string>` — that was the documented source of the "bishop on f5" hallucination in coach commentary.
+- **Candidate enrichment**: `movePipeline.ts#enrichCandidates` applies each candidate to a throwaway `Chess(fen)` and records the resulting FEN, captured piece (full name via `PIECE_NAMES`), and check/mate flags. The prompt renders `Nf5 (Score: …) — captures knight, check` plus the resulting FEN, so the LLM reads exactly what each move does instead of mentally applying it to the ASCII board.
+- **GROUNDING RULE**: prompts instruct the LLM that any piece it references must be visible on the ASCII board (or the candidate's resulting FEN); if a piece isn't on a square it is not there.
+- **Phase-aware opening override**: the opening-name override ("if goal is Caro-Kann, pick c6") only fires while `State phase is still "opening"`; past opening the LLM picks the strongest candidate so transposed-out-of-book positions don't produce forced theory moves that read as sacrifices.
+- **Score format documented**: scores are centipawns from White's perspective (mate if contains 'M'), "0.0 (fallback)" means no engine eval, and sign convention on Black's turn is spelled out.
+- **Strict index bounds**: the `/api/move` route returns 422 on out-of-range or missing `selectedMoveIndex` (no silent fallback).
+- **Externalized prompts**: prompts live in `src/lib/prompts/index.ts` for manual tweaking without code changes.
 
 ### 3. Board Representation
 - **ASCII Board** (`generateAsciiBoard`): Converts FEN strings into an ASCII grid for LLM spatial awareness.
@@ -49,9 +52,15 @@ src/lib/utils/
 - **Frontend/Backend**: Next.js (App Router), TypeScript, Tailwind CSS.
 - **Database**: Supabase (PostgreSQL).
 - **Chess Logic**: `chess.js`, `cm-chessboard` (board UI).
-- **Testing**: Vitest (unit/component/scenario, with JSDOM + Testing Library + jest-dom) + Playwright E2E (opt-in, `npm run test:e2e`, against local Supabase). See `ENGINEERING_PLAN.md` Phase 3 for the full harness.
+- **Testing**: Vitest (unit/component/scenario, with JSDOM + Testing Library + jest-dom) + Playwright E2E (opt-in, `npm run test:e2e`, against local Supabase).
 
 ## Key Workflows
-- **Goal Alignment**: If a user sets a goal (e.g., "Caro-Kann"), the system filters the opening book, identifies the move `c6`, finds `c6` in the Stockfish candidates, and forces the LLM to select that index.
+- **Goal Alignment**: If a user sets a goal (e.g., "Caro-Kann"), the Lichess masters explorer returns the opening's main-line moves with the opening's name attached (e.g. `c6 is the move for Caro-Kann Defense (19000 master games)`). The LLM matches the goal name against that theory reference, finds the matching move in the candidate list, and selects the index. The hand-authored opening book that previously provided this lookup is retired (see `OPENING_NAMES` for the consultation-only survivor).
 - **Consultation Phase**: Before a game starts, the user chats with the coach to set a goal. The coach can suggest a FEN (`SET_FEN:`) or transition to play (`TRANSITION_TO_GAME`).
 - **Game Persistence**: Moves, chat, and FEN are persisted to Supabase. On reload, the game is restored by loading `game.current_fen` directly (not replaying SANs — consultation-FEN games can't be replayed from the standard starting position).
+
+## LLM Token Tracking
+- Every LLM call in `/api/move` and `/api/chat` (consultation + game-chat paths) parses the OpenAI-compatible `usage` object from the response and inserts a row into `public.llm_usage` via the service role (RLS bypass, fire-and-forget).
+- `llm_usage` columns: `route` (`/api/move` | `/api/chat`), `model`, `prompt_tokens`, `completion_tokens`, `total_tokens`, optional `game_id` / `user_id`, `created_at`.
+- `src/lib/llm/usage.ts#logLLMUsage` no-ops when `SUPABASE_SERVICE_ROLE_KEY` is unset, so unit tests pass without wiring.
+- **Stats script**: `npm run usage:stats [-- --since=24h|7d|all]` queries PostgREST with the service key and prints per-route / per-game / per-turn (AI-move) averages, top-5 games, and per-model breakdown when more than one model has been used. Used to spot which prompts to trim to keep Cerebras token spend in check.

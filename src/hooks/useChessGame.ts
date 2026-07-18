@@ -7,7 +7,6 @@ import { Chessboard, COLOR } from 'cm-chessboard';
 import { Markers } from 'cm-chessboard/src/extensions/markers/Markers';
 import 'cm-chessboard/assets/chessboard.css';
 import { supabase } from '@/lib/supabase';
-import { getOpeningMoves, getOpeningMovesByFen } from '@/lib/openingBook';
 import { computeCapturedPieces } from '@/lib/utils/chess';
 import { handleChessInput } from '@/lib/utils/boardInput';
 import { categorizeAiMoveError } from '@/lib/utils/errorCategorize';
@@ -60,16 +59,6 @@ export function useChessGame({
     let aiMoveApplied = false;
     let shouldRetry = false;
     try {
-      const history = currentChessGame.history();
-      const bookOptions = history.length > 0
-        ? getOpeningMoves(history)
-        : getOpeningMovesByFen(currentChessGame.fen());
-      let openingContext: ReturnType<typeof getOpeningMoves> | null = null;
-
-      if (bookOptions && bookOptions.length > 0) {
-        openingContext = bookOptions;
-      }
-
       let candidates: { move: string, from: string, to: string, score: string, depth: number }[] = [];
       try {
         candidates = await new Promise<{
@@ -116,26 +105,23 @@ export function useChessGame({
           };
         });
       } catch (wsError) {
-        // Stockfish is unavailable — don't abort. Build fallback candidates
-        // from whatever we have so the game continues without engine eval.
-        // The pipeline will still merge Lichess master moves + book moves.
-        console.warn('Stockfish unavailable, using fallback candidates:', wsError instanceof Error ? wsError.message : wsError);
+        // Stockfish is unavailable — don't abort. The pipeline will still
+        // merge Lichess master moves server-side; if Lichess also returns
+        // nothing, it'll surface a no-candidates (400) response rather
+        // than crash here. The game stays in a recoverable state.
+        console.warn('Stockfish unavailable — relying on Lichess masters only:', wsError instanceof Error ? wsError.message : wsError);
       }
 
       if (candidates.length === 0) {
-        // Fallback: use opening-book moves, then legal moves as last resort.
-        if (openingContext && openingContext.length > 0) {
-          candidates = openingContext.map(m => ({
-            move: m.move, from: '', to: '', score: '0.0 (Book)', depth: 0,
-          }));
-        } else {
-          // Generate a few candidate moves from legal moves (top by SAN sort
-          // for determinism). This is a last resort — no engine eval at all.
-          const legalMoves = currentChessGame.moves({ verbose: true }) as any[];
-          candidates = legalMoves.slice(0, 5).map(m => ({
-            move: m.san, from: m.from, to: m.to, score: '0.0 (fallback)', depth: 0,
-          }));
-        }
+        // Fallback: no engine eval — generate a few candidate moves from
+        // legal moves (top by SAN sort for determinism) so the pipeline
+        // always has something to work with even if Lichess also fails.
+        // The pipeline still merges Lichess master moves server-side; this
+        // is the absolute last resort (no engine eval + no theory context).
+        const legalMoves = currentChessGame.moves({ verbose: true }) as any[];
+        candidates = legalMoves.slice(0, 5).map(m => ({
+          move: m.san, from: m.from, to: m.to, score: '0.0 (fallback)', depth: 0,
+        }));
       }
 
       // Send UCI history so the pipeline can use the Lichess play-parameter
@@ -150,7 +136,6 @@ export function useChessGame({
         body: JSON.stringify({
           fen: currentChessGame.fen(),
           candidates,
-          openingContext,
           sessionGoal: sessionGoalRef.current,
           history: uciHistory,
         }),

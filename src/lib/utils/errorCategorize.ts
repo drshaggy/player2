@@ -2,7 +2,7 @@
  * Categorize errors from the AI move loop so they're diagnosable in logs
  * instead of appearing as opaque raw errors.
  *
- * Categories (per ENGINEERING_PLAN §2.3):
+ * Categories:
  *   - network: WebSocket/transport failures, fetch rejections, 5xx server errors
  *   - llm:     LLM pipeline returned a bad/empty result (422 bad index, 500 llm-error,
  *              "No move from AI Coach" when the response body had no usable move)
