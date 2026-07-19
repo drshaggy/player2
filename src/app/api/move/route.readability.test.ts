@@ -3,6 +3,17 @@ import { POST } from './route';
 import { NextRequest } from 'next/server';
 import { getMasterOpeningMoves } from '@/lib/services/lichess';
 
+vi.mock('@supabase/supabase-js', () => ({
+  createClient: vi.fn(() => ({
+    auth: {
+      getUser: vi.fn().mockResolvedValue({
+        data: { user: { id: 'user-123' } },
+        error: null,
+      }),
+    },
+  })),
+}));
+
 vi.mock('@/lib/services/lichess', () => ({
   getMasterOpeningMoves: vi.fn(),
 }));
@@ -28,6 +39,8 @@ vi.mock('@/lib/utils/board', () => ({
 describe('POST /api/move body readability', () => {
   it('should not throw "Body is unusable" when calling Lichess service', async () => {
     process.env.LLM_API_KEY = 'test-key';
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://test-project.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'test-anon-key';
     
     const mockBody = {
       fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e3 0 1',
@@ -54,6 +67,7 @@ describe('POST /api/move body readability', () => {
 
     const req = new NextRequest('http://localhost/api/move', {
       method: 'POST',
+      headers: { Authorization: 'Bearer valid-token' },
       body: JSON.stringify(mockBody),
     });
 

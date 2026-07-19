@@ -7,6 +7,7 @@ import { Chessboard, COLOR } from 'cm-chessboard';
 import { Markers } from 'cm-chessboard/src/extensions/markers/Markers';
 import 'cm-chessboard/assets/chessboard.css';
 import { supabase } from '@/lib/supabase';
+import { requestAIMove } from '@/lib/api/moveClient';
 import { computeCapturedPieces } from '@/lib/utils/chess';
 import { handleChessInput } from '@/lib/utils/boardInput';
 import { categorizeAiMoveError } from '@/lib/utils/errorCategorize';
@@ -130,15 +131,11 @@ export function useChessGame({
       const uciHistory = verboseHistory
         .map(m => m.from + m.to + (m.promotion ? m.promotion : ''));
 
-      const response = await fetch("/api/move", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fen: currentChessGame.fen(),
-          candidates,
-          sessionGoal: sessionGoalRef.current,
-          history: uciHistory,
-        }),
+      const response = await requestAIMove({
+        fen: currentChessGame.fen(),
+        candidates,
+        sessionGoal: sessionGoalRef.current,
+        history: uciHistory,
       });
 
       httpStatus = response.status;
