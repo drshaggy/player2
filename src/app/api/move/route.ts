@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createClient } from '@supabase/supabase-js';
 import { LLM_CONFIG } from '@/lib/config/llm';
 import { runMovePipeline, type ChatMessage } from '@/lib/pipeline/movePipeline';
 import { logLLMUsage } from '@/lib/llm/usage';
@@ -7,6 +8,28 @@ export const runtime = 'edge';
 
 export async function POST(req: NextRequest) {
   try {
+    const authHeader = req.headers.get('Authorization');
+    const [scheme, token, ...extraParts] = authHeader?.trim().split(/\s+/) ?? [];
+
+    if (scheme?.toLowerCase() !== 'bearer' || !token || extraParts.length > 0) {
+      return NextResponse.json({ error: 'Authentication token required' }, { status: 401 });
+    }
+
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!supabaseUrl || !supabaseAnonKey) {
+      return NextResponse.json({ error: 'Supabase Auth not configured' }, { status: 500 });
+    }
+
+    const authClient = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    const { data: { user }, error: authError } = await authClient.auth.getUser(token);
+
+    if (authError || !user) {
+      return NextResponse.json({ error: 'Invalid authentication token' }, { status: 401 });
+    }
+
     const body = await req.json();
     const { fen, candidates, persona = 'aggressive', messages = [], sessionGoal, history = '' } = body;
     const API_KEY = process.env.LLM_API_KEY;
@@ -45,6 +68,7 @@ export async function POST(req: NextRequest) {
                 model: LLM_CONFIG.model,
                 usage: data.usage,
                 gameId: typeof body.gameId === 'string' ? body.gameId : null,
+                userId: user.id,
               });
             }
           } catch {

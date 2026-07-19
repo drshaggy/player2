@@ -1,5 +1,20 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { POST } from '@/app/api/move/route';
+
+const { mockGetUser, mockLogLLMUsage } = vi.hoisted(() => ({
+  mockGetUser: vi.fn(),
+  mockLogLLMUsage: vi.fn(),
+}));
+
+vi.mock('@supabase/supabase-js', () => ({
+  createClient: vi.fn(() => ({
+    auth: { getUser: mockGetUser },
+  })),
+}));
+
+vi.mock('@/lib/llm/usage', () => ({
+  logLLMUsage: mockLogLLMUsage,
+}));
 
 vi.mock('@/lib/services/lichess', () => ({
   getMasterOpeningMoves: vi.fn().mockResolvedValue([]),
@@ -28,16 +43,64 @@ vi.mock('next/server', async () => {
 
 const mockLlmResponse = (selectedMoveIndex: number, commentary: string) => ({
   ok: true,
+  status: 200,
   json: async () => ({
     choices: [{ message: { content: JSON.stringify({ selectedMoveIndex, commentary }) } }],
   }),
   text: async () => JSON.stringify({ selectedMoveIndex, commentary }),
+  clone: () => ({
+    json: async () => ({}),
+  }),
 });
 
-describe('Move API Route', () => {
-  it('should handle Caro-Kann Goal Alignment scenario', async () => {
-    process.env.LLM_API_KEY = 'test-key';
+const makeRequest = (payload: unknown, authorization = 'Bearer valid-token') => ({
+  headers: new Headers(authorization ? { Authorization: authorization } : {}),
+  json: vi.fn().mockResolvedValue(payload),
+}) as unknown as Parameters<typeof POST>[0];
 
+describe('Move API Route', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.LLM_API_KEY = 'test-key';
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://test-project.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'test-anon-key';
+    mockGetUser.mockResolvedValue({
+      data: { user: { id: 'user-123' } },
+      error: null,
+    });
+  });
+
+  it('returns 401 before reading the body or calling an external service when the JWT is missing', async () => {
+    const req = makeRequest({}, '');
+    global.fetch = vi.fn();
+
+    const response = await POST(req);
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'Authentication token required' });
+    expect(req.json).not.toHaveBeenCalled();
+    expect(mockGetUser).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('returns 401 before reading the body or calling an external service when Supabase rejects the JWT', async () => {
+    const req = makeRequest({}, 'Bearer invalid-token');
+    mockGetUser.mockResolvedValue({
+      data: { user: null },
+      error: new Error('invalid JWT'),
+    });
+    global.fetch = vi.fn();
+
+    const response = await POST(req);
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'Invalid authentication token' });
+    expect(mockGetUser).toHaveBeenCalledWith('invalid-token');
+    expect(req.json).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('should handle Caro-Kann Goal Alignment scenario', async () => {
     const payload = {
       fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
       candidates: [
@@ -52,9 +115,7 @@ describe('Move API Route', () => {
 
     global.fetch = vi.fn().mockResolvedValue(mockLlmResponse(1, 'Solid move.'));
 
-    const req = {
-      json: async () => payload,
-    } as unknown as Parameters<typeof POST>[0];
+    const req = makeRequest(payload);
 
     const response = await POST(req);
     expect(response.status).toBe(200);
@@ -64,8 +125,6 @@ describe('Move API Route', () => {
   });
 
   it('should handle No Goal (Standard Play) scenario', async () => {
-    process.env.LLM_API_KEY = 'test-key';
-
     const payload = {
       fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
       candidates: [
@@ -78,9 +137,7 @@ describe('Move API Route', () => {
 
     global.fetch = vi.fn().mockResolvedValue(mockLlmResponse(1, 'Aggressive!'));
 
-    const req = {
-      json: async () => payload,
-    } as unknown as Parameters<typeof POST>[0];
+    const req = makeRequest(payload);
 
     const response = await POST(req);
     expect(response.status).toBe(200);
@@ -90,8 +147,6 @@ describe('Move API Route', () => {
   });
 
   it('returns 422 with debug payload when LLM returns an out-of-range index', async () => {
-    process.env.LLM_API_KEY = 'test-key';
-
     const payload = {
       fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
       candidates: [
@@ -105,9 +160,7 @@ describe('Move API Route', () => {
     // LLM picks index 99 — out of range. Must NOT silently fall back to move 1.
     global.fetch = vi.fn().mockResolvedValue(mockLlmResponse(99, 'Bad pick'));
 
-    const req = {
-      json: async () => payload,
-    } as unknown as Parameters<typeof POST>[0];
+    const req = makeRequest(payload);
 
     const response = await POST(req);
     expect(response.status).toBe(422);
@@ -119,8 +172,6 @@ describe('Move API Route', () => {
   });
 
   it('returns 422 when LLM response is missing selectedMoveIndex', async () => {
-    process.env.LLM_API_KEY = 'test-key';
-
     const payload = {
       fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
       candidates: [{ move: 'e5', score: '0.3', depth: 10, from: 'e7', to: 'e5' }],
@@ -136,13 +187,47 @@ describe('Move API Route', () => {
       text: async () => JSON.stringify({ commentary: 'no index here' }),
     });
 
-    const req = {
-      json: async () => payload,
-    } as unknown as Parameters<typeof POST>[0];
+    const req = makeRequest(payload);
 
     const response = await POST(req);
     expect(response.status).toBe(422);
     const data = await response.json();
     expect(data.error).toMatch(/missing selectedMoveIndex/);
+  });
+
+  it('retains the response contract and attributes usage to the authenticated user', async () => {
+    const payload = {
+      fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+      candidates: [{ move: 'e5', score: '0.3', depth: 10, from: 'e7', to: 'e5' }],
+      persona: 'balanced',
+      sessionGoal: '',
+      gameId: 'game-123',
+    };
+    const llmPayload = {
+      choices: [{ message: { content: JSON.stringify({ selectedMoveIndex: 1, commentary: 'Solid.' }) } }],
+      usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+    };
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => llmPayload,
+      text: async () => JSON.stringify(llmPayload),
+      clone: () => ({ json: async () => llmPayload }),
+    });
+
+    const response = await POST(makeRequest(payload));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      move: { from: 'e7', to: 'e5', promotion: 'q', san: 'e5' },
+      commentary: 'Solid.',
+    });
+    expect(mockLogLLMUsage).toHaveBeenCalledWith({
+      route: '/api/move',
+      model: 'test-model',
+      usage: llmPayload.usage,
+      gameId: 'game-123',
+      userId: 'user-123',
+    });
   });
 });
